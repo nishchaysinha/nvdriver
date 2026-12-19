@@ -99,7 +99,7 @@ def guest_cmd_runs_nothing(cmd: str) -> bool:
             pos += 1
         elif cmd.startswith("\\\n", pos) or cmd[pos:] == "\\":
             # A continuation outside a comment joins the lines and adds nothing; a backslash that ends the
-            # command joins it to the script's own next line, the one that reads `$?`.
+            # command joins it to the blank line the script keeps after it, so alone it is no command either.
             pos += 2
         elif cmd[pos] == "#":  # a comment ends at "\n" only: a backslash or a carriage return in it changes nothing
             end = cmd.find("\n", pos)
@@ -2069,6 +2069,7 @@ fi
 {load_block}
 mark "NV_RS_VFIO_RUN_START"
 {guest_cmd}
+
 RC=$?
 mark "NV_RS_VFIO_RUN_END rc=$RC"
 {unload_block}

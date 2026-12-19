@@ -2302,6 +2302,14 @@ class MainEndToEndTests(unittest.TestCase):
                     "# note \\\ntrue", "\\\ntrue", "\r"):
             self.assertFalse(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
 
+    def test_a_command_ending_in_a_backslash_cannot_swallow_the_line_that_reads_its_status(self) -> None:
+        for cmd, rc in (("false\\", 1), ("true\\", 0), ("sh -c 'exit 7' \\", 7), ("# note \\", 0)):
+            init = render_init(self, "rust", cmd)
+            body = init[init.index('mark "NV_RS_VFIO_RUN_START"'):init.index('mark "NV_RS_VFIO_RUN_END')]
+            script = 'mark() { :; }\n' + body + 'mark "NV_RS_VFIO_RUN_END rc=$RC"\necho "rc=$RC"\n'
+            out = subprocess.run(["sh"], input=script, capture_output=True, text=True, timeout=30)
+            self.assertEqual(out.stdout.strip(), f"rc={rc}", (cmd, out.stderr))
+
     def test_home_mount_covering_the_run_directory_is_refused_in_main(self) -> None:
         # _run puts the run directory under mkdtemp(), i.e. under tempfile.gettempdir(), whatever TMPDIR says
         rc, report, drivers, qemu_ran, steps = self._run(extra_argv=("--home-mount", tempfile.gettempdir()))
