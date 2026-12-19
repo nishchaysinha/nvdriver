@@ -2283,12 +2283,20 @@ class MainEndToEndTests(unittest.TestCase):
     def test_host_refusals_run_in_prepare_before_anything_is_locked_or_unbound(self) -> None:
         for kw, why in ((dict(taint="128"), "oops taint"),
                         (dict(extra_argv=("--bdf", "0000:09:00.0")), "no such PCI device"),   # validate_inputs is called
-                        (dict(extra_argv=("--acpi-pr3",)), "single --bdf")):
+                        (dict(extra_argv=("--acpi-pr3",)), "single --bdf"),
+                        (dict(extra_argv=("--cmd", " \n\t")), "blank --cmd"),
+                        (dict(extra_argv=("--cmd", "# nothing\n  # still nothing")), "comment-only --cmd")):
             rc, report, drivers, qemu_ran, steps = self._run(**kw)
             self.assertNotEqual(rc, 0, why)
             self.assertIsNone(report, why)  # refused before even the run directory is created
             self.assertEqual((qemu_ran, steps), (False, []), why)
             self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, why)
+
+    def test_a_guest_command_of_blank_lines_and_comments_runs_nothing(self) -> None:
+        for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more"):
+            self.assertTrue(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
+        for cmd in ("true", ":", "# note\nnvidia-smi", "nvidia-smi # note", vfio.DEFAULT_GUEST_CMD):
+            self.assertFalse(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
 
     def test_home_mount_covering_the_run_directory_is_refused_in_main(self) -> None:
         # _run puts the run directory under mkdtemp(), i.e. under tempfile.gettempdir(), whatever TMPDIR says

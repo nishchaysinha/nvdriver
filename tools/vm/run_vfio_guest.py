@@ -89,6 +89,12 @@ def resolve_host_kmod(kbase: Path, rel: str) -> Path | None:
 DEFAULT_GUEST_CMD = '/repo/target/hardware-hello/cuda-parity-suite /repo/target/hardware-hello/native_hello.sm70.cubin "$GPU_BDF"'
 
 
+def guest_cmd_runs_nothing(cmd: str) -> bool:
+    """Whether `cmd` holds only blank lines and shell comments. The guest script reads `$?` right after the
+    command, so such a command leaves the status of the marker before it (0) and the run would pass untested."""
+    return all(not line.strip() or line.strip().startswith("#") for line in cmd.splitlines())
+
+
 def stage_kmod(src: Path, dst_dir: Path, mod_name: str, dir_fd: Optional[int] = None, trusted_owner: bool = False) -> Path:
     """Copy or decompress a host kernel module into dst_dir as <mod_name>.ko for busybox insmod.
 
@@ -2863,6 +2869,8 @@ def _main(flag: SignalFlag, sys_root: Path = Path("/sys"), taint_file: Path = Pa
     for opt in ("cmd", "expect_stock_version", "romfile", "home_mount", "stock_kmods_dir", "out_dir"):
         if getattr(args, opt, None) == "":  # an unset shell variable must not read as "option not given"
             ap.error(f"--{opt.replace('_', '-')} must not be empty")
+    if guest_cmd_runs_nothing(args.cmd):
+        ap.error("--cmd must contain a command (it is blank or only shell comments, so the guest would run nothing)")
     if any(not e.partition(":")[0] for e in args.extra_blk):
         ap.error("--extra-blk must name a source")
     if args.stock_kmods_dir and args.driver != "stock":
