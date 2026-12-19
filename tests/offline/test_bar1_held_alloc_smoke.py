@@ -1,0 +1,95 @@
+"""Check the held-allocation BAR1 smoke verdict with CPU-only CUDA replies."""
+
+import contextlib
+import io
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "vm"))
+
+import bar1_held_alloc_smoke as held  # noqa: E402
+
+
+class FakeCuda:
+    """Every CUDA call succeeds, except that device memory runs out after `capacity_mib`."""
+
+    def __init__(self, capacity_mib=1 << 20):
+        self.capacity = capacity_mib * held.MIB
+        self.allocated = 0
+        self.frees = 0
+
+    def __getattr__(self, name):
+        if name.startswith("cu"):
+            return lambda *args: 0
+        raise AttributeError(name)
+
+    def cuMemAlloc_v2(self, address, size):
+        if self.allocated + size > self.capacity:
+            return 2  # CUDA_ERROR_OUT_OF_MEMORY
+        self.allocated += size
+        return 0
+
+    def cuMemFree_v2(self, handle):
+        self.frees += 1
+        return 0
+
+
+class HeldAllocSmokeTests(unittest.TestCase):
+    def run_main(self, argv, cuda, replies):
+        calls = []
+
+        def run_contexts(count):
+            calls.append(count)
+            return replies
+
+        output = io.StringIO()
+        with patch.object(held.smoke, "load_cuda", return_value=cuda), \
+                patch.object(held, "run_contexts", run_contexts), contextlib.redirect_stdout(output):
+            status = held.main(argv)
+        return status, output.getvalue(), calls
+
+    def test_all_contexts_ok_while_holding_passes(self):
+        cuda = FakeCuda()
+        status, out, calls = self.run_main(["--hold-mib", "1024", "--contexts", "2"], cuda, [(1, "OK"), (2, "OK")])
+        self.assertEqual(status, 0)
+        self.assertEqual(calls, [2])
+        self.assertIn("holding 1024 of 1024 MiB", out)
+        self.assertTrue(out.rstrip().endswith("BAR1_HELD_ALLOC_PASS"))
+        self.assertEqual((cuda.allocated, cuda.frees), (1024 * held.MIB, 4))  # four 256 MiB chunks, all freed
+
+    def test_a_context_that_fails_while_holding_fails_the_run(self):
+        replies = [(1, "OK"), (2, "ERR:cuCtxCreate_v2 failed with CUresult=1"), (3, "OK")]
+        status, out, _ = self.run_main([], FakeCuda(), replies)
+        self.assertEqual(status, 1)
+        self.assertIn("context 2: ERR:cuCtxCreate_v2 failed with CUresult=1", out)
+        self.assertTrue(out.rstrip().endswith("BAR1_HELD_ALLOC_FAIL"))
+
+    def test_a_short_hold_fails_even_when_every_context_is_ok(self):
+        # Only 512 of 3072 MiB could be held: low memory is not occupied, so OK contexts prove nothing.
+        cuda = FakeCuda(capacity_mib=600)
+        status, out, calls = self.run_main([], cuda, [(1, "OK"), (2, "OK"), (3, "OK")])
+        self.assertEqual(status, 1)
+        self.assertEqual(calls, [3])
+        self.assertIn("holding 512 of 3072 MiB", out)
+        self.assertEqual(cuda.frees, 2)
+
+    def test_nothing_held_starts_no_context(self):
+        status, out, calls = self.run_main([], FakeCuda(capacity_mib=100), [(1, "OK")])
+        self.assertEqual((status, calls), (1, []))
+        self.assertIn("holding 0 of 3072 MiB", out)
+
+    def test_a_missing_reply_fails_the_run(self):
+        status, _, _ = self.run_main(["--contexts", "3"], FakeCuda(), [(1, "OK"), (2, "OK")])
+        self.assertEqual(status, 1)
+
+    def test_bad_arguments_are_refused(self):
+        for argv in (["--hold-mib", "100"], ["--contexts", "0"], ["--chunk-mib", "0"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.run_main(argv, FakeCuda(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
