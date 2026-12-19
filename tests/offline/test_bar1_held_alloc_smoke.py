@@ -101,17 +101,26 @@ class HeldAllocSmokeTests(unittest.TestCase):
         self.assertTrue(out.rstrip().endswith("BAR1_HELD_ALLOC_FAIL"))
 
     def test_memory_is_released_when_starting_contexts_raises(self):
-        cuda = FakeCuda()
+        for error in (RuntimeError("spawn failed"), OSError("cannot fork")):  # smoke.ck, or the OS refusing
+            cuda = FakeCuda()
+            output = io.StringIO()
+
+            def boom(count, error=error):
+                raise error
+
+            with self.subTest(error=error), patch.object(held.smoke, "load_cuda", return_value=cuda), \
+                    patch.object(held, "run_contexts", boom), contextlib.redirect_stdout(output):
+                status = held.main(["--hold-mib", "512"])
+                self.assertEqual((status, cuda.frees), (1, 2))
+                self.assertIn(f"error: {error}", output.getvalue())
+                self.assertTrue(output.getvalue().rstrip().endswith("BAR1_HELD_ALLOC_FAIL"))
+
+    def test_a_missing_libcuda_prints_the_fail_verdict(self):
         output = io.StringIO()
-
-        def boom(count):
-            raise RuntimeError("spawn failed")
-
-        with patch.object(held.smoke, "load_cuda", return_value=cuda), \
-                patch.object(held, "run_contexts", boom), contextlib.redirect_stdout(output):
-            status = held.main(["--hold-mib", "512"])
-        self.assertEqual((status, cuda.frees), (1, 2))
-        self.assertIn("error: spawn failed", output.getvalue())
+        with patch.object(held.smoke, "load_cuda", side_effect=OSError("libcuda.so.1: cannot open")), \
+                contextlib.redirect_stdout(output):
+            status = held.main([])
+        self.assertEqual(status, 1)
         self.assertTrue(output.getvalue().rstrip().endswith("BAR1_HELD_ALLOC_FAIL"))
 
     def test_a_refused_free_fails_the_run_after_trying_every_release(self):

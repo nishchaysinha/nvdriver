@@ -77,7 +77,7 @@ def main(argv=None):
 
     try:
         passed = check(smoke.load_cuda(), args)
-    except RuntimeError as exc:  # smoke.ck: a CUDA step outside the contexts under test failed
+    except (RuntimeError, OSError) as exc:  # a CUDA step (smoke.ck), libcuda missing, or a process that cannot start
         print(f"BAR1_HELD_ALLOC: error: {exc}", flush=True)
         passed = False
     print("BAR1_HELD_ALLOC_PASS" if passed else "BAR1_HELD_ALLOC_FAIL", flush=True)
