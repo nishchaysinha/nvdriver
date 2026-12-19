@@ -90,9 +90,10 @@ DEFAULT_GUEST_CMD = '/repo/target/hardware-hello/cuda-parity-suite /repo/target/
 
 
 def guest_cmd_runs_nothing(cmd: str) -> bool:
-    """Whether `cmd` holds only blank lines and shell comments. The guest script reads `$?` right after the
+    """Whether `cmd` holds only blank lines and shell comments, as the shell reads them. The guest script reads `$?` right after the
     command, so such a command leaves the status of the marker before it (0) and the run would pass untested."""
-    return all(not line.strip() or line.strip().startswith("#") for line in cmd.splitlines())
+    # The shell ends a line at "\n" only and skips only blanks before a word: a carriage return stays inside a comment.
+    return all(not line.strip(" \t") or line.strip(" \t").startswith("#") for line in cmd.split("\n"))
 
 
 def stage_kmod(src: Path, dst_dir: Path, mod_name: str, dir_fd: Optional[int] = None, trusted_owner: bool = False) -> Path:

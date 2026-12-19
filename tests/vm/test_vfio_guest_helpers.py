@@ -2293,7 +2293,8 @@ class MainEndToEndTests(unittest.TestCase):
             self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, why)
 
     def test_a_guest_command_of_blank_lines_and_comments_runs_nothing(self) -> None:
-        for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more"):
+        # "\r", "\v" and "\f" do not end a shell line, so a command after one of them is still inside the comment
+        for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more", "# note\rprintf EXEC", "# a\vtrue\n# b\ftrue"):
             self.assertTrue(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
         for cmd in ("true", ":", "# note\nnvidia-smi", "nvidia-smi # note", vfio.DEFAULT_GUEST_CMD):
             self.assertFalse(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
