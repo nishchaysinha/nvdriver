@@ -85,8 +85,15 @@ class HeldAllocSmokeTests(unittest.TestCase):
         status, _, _ = self.run_main(["--contexts", "3"], FakeCuda(), [(1, "OK"), (2, "OK")])
         self.assertEqual(status, 1)
 
+    def test_a_hold_that_is_a_multiple_of_a_custom_chunk_passes(self):
+        cuda = FakeCuda()
+        status, out, _ = self.run_main(["--hold-mib", "1000", "--chunk-mib", "125", "--contexts", "1"], cuda, [(1, "OK")])
+        self.assertEqual(status, 0)
+        self.assertIn("holding 1000 of 1000 MiB", out)
+        self.assertEqual(cuda.frees, 8)
+
     def test_bad_arguments_are_refused(self):
-        for argv in (["--hold-mib", "100"], ["--contexts", "0"], ["--chunk-mib", "0"]):
+        for argv in (["--hold-mib", "100"], ["--contexts", "0"], ["--chunk-mib", "0"], ["--hold-mib", "1000"]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.run_main(argv, FakeCuda(), [])
 

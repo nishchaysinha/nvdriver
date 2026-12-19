@@ -68,8 +68,9 @@ def main(argv=None):
     parser.add_argument("--chunk-mib", type=int, default=256, help="size of each held allocation (default 256)")
     parser.add_argument("--contexts", type=int, default=3, help="fresh contexts to start while it is held (default 3)")
     args = parser.parse_args(argv)
-    if args.hold_mib < args.chunk_mib or args.chunk_mib < 1 or args.contexts < 1:
-        parser.error("need hold-mib >= chunk-mib >= 1 and contexts >= 1")
+    if args.chunk_mib < 1 or args.contexts < 1 or args.hold_mib < args.chunk_mib or args.hold_mib % args.chunk_mib:
+        # A remainder would never be allocated, and the run would then fail as a short hold.
+        parser.error("need contexts >= 1 and hold-mib a positive multiple of chunk-mib")
 
     cuda = smoke.load_cuda()
     smoke.ck("cuInit", cuda.cuInit(0))
