@@ -92,6 +92,36 @@ class HeldAllocSmokeTests(unittest.TestCase):
         self.assertIn("holding 1000 of 1000 MiB", out)
         self.assertEqual(cuda.frees, 8)
 
+    def test_a_failed_setup_step_prints_the_fail_verdict(self):
+        cuda = FakeCuda()
+        cuda.cuCtxCreate_v2 = lambda *args: 1
+        status, out, calls = self.run_main([], cuda, [(1, "OK")])
+        self.assertEqual((status, calls), (1, []))
+        self.assertIn("error: cuCtxCreate_v2 failed with CUresult=1", out)
+        self.assertTrue(out.rstrip().endswith("BAR1_HELD_ALLOC_FAIL"))
+
+    def test_memory_is_released_when_starting_contexts_raises(self):
+        cuda = FakeCuda()
+        output = io.StringIO()
+
+        def boom(count):
+            raise RuntimeError("spawn failed")
+
+        with patch.object(held.smoke, "load_cuda", return_value=cuda), \
+                patch.object(held, "run_contexts", boom), contextlib.redirect_stdout(output):
+            status = held.main(["--hold-mib", "512"])
+        self.assertEqual((status, cuda.frees), (1, 2))
+        self.assertIn("error: spawn failed", output.getvalue())
+        self.assertTrue(output.getvalue().rstrip().endswith("BAR1_HELD_ALLOC_FAIL"))
+
+    def test_a_refused_free_fails_the_run_after_trying_every_release(self):
+        cuda = FakeCuda()
+        frees = []
+        cuda.cuMemFree_v2 = lambda handle: frees.append(handle) or (1 if len(frees) == 1 else 0)
+        status, out, _ = self.run_main(["--hold-mib", "768", "--contexts", "1"], cuda, [(1, "OK")])
+        self.assertEqual((status, len(frees)), (1, 3))
+        self.assertIn("a free or the context destroy failed", out)
+
     def test_bad_arguments_are_refused(self):
         wraps = str((1 << 44) + 1)  # MiB; the byte count would wrap to 1 MiB in a 64-bit size_t
         for argv in (["--hold-mib", "100"], ["--contexts", "0"], ["--chunk-mib", "0"], ["--hold-mib", "1000"],

@@ -75,27 +75,39 @@ def main(argv=None):
         # ctypes would wrap the byte count, and a tiny allocation would then count as the whole chunk.
         parser.error("chunk-mib does not fit in size_t")
 
-    cuda = smoke.load_cuda()
+    try:
+        passed = check(smoke.load_cuda(), args)
+    except RuntimeError as exc:  # smoke.ck: a CUDA step outside the contexts under test failed
+        print(f"BAR1_HELD_ALLOC: error: {exc}", flush=True)
+        passed = False
+    print("BAR1_HELD_ALLOC_PASS" if passed else "BAR1_HELD_ALLOC_FAIL", flush=True)
+    return 0 if passed else 1
+
+
+def check(cuda, args):
+    """Hold the memory, start the contexts, release everything; True when the run counts as a pass."""
     smoke.ck("cuInit", cuda.cuInit(0))
     dev = ctypes.c_int()
     smoke.ck("cuDeviceGet", cuda.cuDeviceGet(ctypes.byref(dev), 0))
     ctx = ctypes.c_void_p()
     smoke.ck("cuCtxCreate_v2", cuda.cuCtxCreate_v2(ctypes.byref(ctx), 0, dev))
-
-    held = hold(cuda, args.hold_mib, args.chunk_mib)
-    held_mib = len(held) * args.chunk_mib
-    print(f"BAR1_HELD_ALLOC: holding {held_mib} of {args.hold_mib} MiB", flush=True)
-    replies = run_contexts(args.contexts) if held else []
-    for worker_id, verdict in replies:
-        print(f"BAR1_HELD_ALLOC: context {worker_id}: {verdict}", flush=True)
-    for handle in held:
-        smoke.ck("cuMemFree_v2", cuda.cuMemFree_v2(handle))
-    smoke.ck("cuCtxDestroy_v2", cuda.cuCtxDestroy_v2(ctx))
-
-    # A hold that got nothing would let every context pass without testing anything.
-    passed = held_mib == args.hold_mib and len(replies) == args.contexts and all(v == "OK" for _, v in replies)
-    print("BAR1_HELD_ALLOC_PASS" if passed else "BAR1_HELD_ALLOC_FAIL", flush=True)
-    return 0 if passed else 1
+    held, replies, released = [], [], True
+    try:
+        held = hold(cuda, args.hold_mib, args.chunk_mib)
+        print(f"BAR1_HELD_ALLOC: holding {len(held) * args.chunk_mib} of {args.hold_mib} MiB", flush=True)
+        replies = run_contexts(args.contexts) if held else []
+        for worker_id, verdict in replies:
+            print(f"BAR1_HELD_ALLOC: context {worker_id}: {verdict}", flush=True)
+    finally:
+        # Try every release even after a failure, so one refused free does not leave the rest held.
+        for handle in held:
+            released = cuda.cuMemFree_v2(handle) == 0 and released
+        released = cuda.cuCtxDestroy_v2(ctx) == 0 and released
+    if not released:
+        print("BAR1_HELD_ALLOC: error: a free or the context destroy failed", flush=True)
+    # A hold that got less than asked would let every context pass without testing anything.
+    return (released and len(held) * args.chunk_mib == args.hold_mib and len(replies) == args.contexts
+            and all(verdict == "OK" for _, verdict in replies))
 
 
 if __name__ == "__main__":
