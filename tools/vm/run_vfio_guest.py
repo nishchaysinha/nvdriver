@@ -90,10 +90,23 @@ DEFAULT_GUEST_CMD = '/repo/target/hardware-hello/cuda-parity-suite /repo/target/
 
 
 def guest_cmd_runs_nothing(cmd: str) -> bool:
-    """Whether `cmd` holds only blank lines and shell comments, as the shell reads them. The guest script reads `$?` right after the
-    command, so such a command leaves the status of the marker before it (0) and the run would pass untested."""
-    # The shell ends a line at "\n" only and skips only blanks before a word: a carriage return stays inside a comment.
-    return all(not line.strip(" \t") or line.strip(" \t").startswith("#") for line in cmd.split("\n"))
+    """Whether `cmd` holds only blank lines, line continuations and shell comments, as the shell reads them. The
+    guest script reads `$?` right after the command, so such a command leaves the status of the marker before it
+    (0) and the run would pass untested."""
+    pos = 0
+    while pos < len(cmd):
+        if cmd[pos] in " \t\n":
+            pos += 1
+        elif cmd.startswith("\\\n", pos) or cmd[pos:] == "\\":
+            # A continuation outside a comment joins the lines and adds nothing; a backslash that ends the
+            # command joins it to the script's own next line, the one that reads `$?`.
+            pos += 2
+        elif cmd[pos] == "#":  # a comment ends at "\n" only: a backslash or a carriage return in it changes nothing
+            end = cmd.find("\n", pos)
+            pos = len(cmd) if end < 0 else end
+        else:
+            return False
+    return True
 
 
 def stage_kmod(src: Path, dst_dir: Path, mod_name: str, dir_fd: Optional[int] = None, trusted_owner: bool = False) -> Path:

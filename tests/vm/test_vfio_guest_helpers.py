@@ -2294,9 +2294,12 @@ class MainEndToEndTests(unittest.TestCase):
 
     def test_a_guest_command_of_blank_lines_and_comments_runs_nothing(self) -> None:
         # "\r", "\v" and "\f" do not end a shell line, so a command after one of them is still inside the comment
-        for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more", "# note\rprintf EXEC", "# a\vtrue\n# b\ftrue"):
+        for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more", "# note\rprintf EXEC", "# a\vtrue\n# b\ftrue",
+                    "\\\n# note", " \\\n \\\n", "# note \\\n# more", "\\", "# note\n \\"):  # a continuation joins lines, it is no command
             self.assertTrue(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
-        for cmd in ("true", ":", "# note\nnvidia-smi", "nvidia-smi # note", vfio.DEFAULT_GUEST_CMD):
+        # a backslash at the end of a comment does not continue it: the next line runs
+        for cmd in ("true", ":", "# note\nnvidia-smi", "nvidia-smi # note", vfio.DEFAULT_GUEST_CMD,
+                    "# note \\\ntrue", "\\\ntrue", "\r"):
             self.assertFalse(vfio.guest_cmd_runs_nothing(cmd), repr(cmd))
 
     def test_home_mount_covering_the_run_directory_is_refused_in_main(self) -> None:
