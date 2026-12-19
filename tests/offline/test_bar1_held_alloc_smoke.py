@@ -93,7 +93,9 @@ class HeldAllocSmokeTests(unittest.TestCase):
         self.assertEqual(cuda.frees, 8)
 
     def test_bad_arguments_are_refused(self):
-        for argv in (["--hold-mib", "100"], ["--contexts", "0"], ["--chunk-mib", "0"], ["--hold-mib", "1000"]):
+        wraps = str((1 << 44) + 1)  # MiB; the byte count would wrap to 1 MiB in a 64-bit size_t
+        for argv in (["--hold-mib", "100"], ["--contexts", "0"], ["--chunk-mib", "0"], ["--hold-mib", "1000"],
+                     ["--hold-mib", wraps, "--chunk-mib", wraps]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.run_main(argv, FakeCuda(), [])
 

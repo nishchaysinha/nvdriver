@@ -71,6 +71,9 @@ def main(argv=None):
     if args.chunk_mib < 1 or args.contexts < 1 or args.hold_mib < args.chunk_mib or args.hold_mib % args.chunk_mib:
         # A remainder would never be allocated, and the run would then fail as a short hold.
         parser.error("need contexts >= 1 and hold-mib a positive multiple of chunk-mib")
+    if args.chunk_mib * MIB > ctypes.c_size_t(-1).value:
+        # ctypes would wrap the byte count, and a tiny allocation would then count as the whole chunk.
+        parser.error("chunk-mib does not fit in size_t")
 
     cuda = smoke.load_cuda()
     smoke.ck("cuInit", cuda.cuInit(0))
