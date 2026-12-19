@@ -4,6 +4,7 @@ import contextlib
 import io
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,40 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "vm"))
 
 import bar1_held_alloc_smoke as held  # noqa: E402
+
+
+def answers_ok(worker_id, replies):
+    replies.put((worker_id, "OK"))
+
+
+def never_answers(worker_id, replies):
+    time.sleep(120)
+
+
+def exits_without_answer(worker_id, replies):
+    sys.exit(3)
+
+
+class RunContextsTests(unittest.TestCase):
+    """Real spawned processes with stand-in workers: no CUDA involved."""
+
+    def test_each_context_reply_is_collected_in_order(self):
+        with patch.object(held.smoke, "_worker", answers_ok):
+            self.assertEqual(held.run_contexts(2, timeout=30), [(1, "OK"), (2, "OK")])
+
+    def test_a_stalled_context_is_stopped_and_reported(self):
+        started = time.monotonic()
+        with patch.object(held.smoke, "_worker", never_answers):
+            replies = held.run_contexts(1, timeout=1)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0][0], 1)
+        self.assertTrue(replies[0][1].startswith("ERR:no reply within 1 s"), replies)
+        self.assertLess(time.monotonic() - started, 15)  # terminated, not waited out
+
+    def test_a_context_that_dies_silently_is_reported(self):
+        with patch.object(held.smoke, "_worker", exits_without_answer):
+            replies = held.run_contexts(1, timeout=30)
+        self.assertEqual(replies, [(1, "ERR:exited with code 3 and no reply")])
 
 
 class FakeCuda:

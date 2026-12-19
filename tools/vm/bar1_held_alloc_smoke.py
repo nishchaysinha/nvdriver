@@ -30,13 +30,16 @@ Write the original index back afterwards (a reboot also restores the firmware de
 import argparse
 import ctypes
 import multiprocessing as mp
+import queue
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ga10x_cuda_smoke as smoke  # noqa: E402
 
 MIB = 1 << 20
+CONTEXT_TIMEOUT_S = 60  # per fresh context: process start, context create, one small kernel
 
 
 def hold(cuda, total_mib, chunk_mib):
@@ -50,15 +53,42 @@ def hold(cuda, total_mib, chunk_mib):
     return held
 
 
-def run_contexts(count):
-    """Start `count` fresh processes one after another; each runs the smoke worker. Returns its replies."""
+def run_contexts(count, timeout=CONTEXT_TIMEOUT_S):
+    """Start `count` fresh processes one after another; each runs the smoke worker. Returns its replies.
+
+    A worker that does not answer within `timeout` seconds is stopped and reported as an error, so a
+    context stuck on the GPU cannot keep the parent from releasing its memory and printing a verdict."""
+    spawn = mp.get_context("spawn")
     replies = []
     for worker_id in range(1, count + 1):
-        queue = mp.Queue()
-        proc = mp.Process(target=smoke._worker, args=(worker_id, queue))
-        proc.start()
-        proc.join()
-        replies.append(queue.get() if not queue.empty() else (worker_id, f"ERR:exit code {proc.exitcode}"))
+        replies_queue = spawn.Queue()
+        proc = spawn.Process(target=smoke._worker, args=(worker_id, replies_queue))
+        reply = None
+        try:
+            proc.start()
+            deadline = time.monotonic() + timeout
+            while reply is None:
+                alive = proc.is_alive()  # read first: a reply put just before exit is still fetched below
+                try:
+                    reply = replies_queue.get(timeout=0.2)
+                except queue.Empty:
+                    if not alive:
+                        reply = (worker_id, f"ERR:exited with code {proc.exitcode} and no reply")
+                    elif time.monotonic() >= deadline:
+                        reply = (worker_id, f"ERR:no reply within {timeout} s")
+            replies.append(reply)
+        finally:
+            if proc.pid is not None:
+                if reply is not None and not reply[1].startswith("ERR:no reply"):
+                    proc.join(timeout=15)  # it answered or already exited: let it finish on its own
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(timeout=5)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=5)
+            replies_queue.close()
+            replies_queue.cancel_join_thread()
     return replies
 
 
@@ -111,5 +141,4 @@ def check(cuda, args):
 
 
 if __name__ == "__main__":
-    mp.set_start_method("spawn")
     sys.exit(main())
