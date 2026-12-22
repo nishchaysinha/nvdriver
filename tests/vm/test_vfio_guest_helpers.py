@@ -2333,13 +2333,18 @@ class MainEndToEndTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, disk.parent, True)
         disk.write_bytes(b"")
         # the same disk at a harmless mountpoint is accepted, so the refusals below are about the mountpoint alone
-        rc, report, *_ = self._run(extra_argv=("--extra-blk", f"{disk}:/mnt/a", "--extra-blk", str(disk)))
+        other = disk.with_name("other.img")
+        other.write_bytes(b"")
+        rc, report, *_ = self._run(extra_argv=("--extra-blk", f"{disk}:/mnt/a", "--extra-blk", str(other)))
         self.assertEqual((rc, report["passed"]), (0, True))
-        mount_block = self.calls["initramfs"]["args"][3]  # each disk at its own mountpoint, in attach order
-        self.assertIn("mount -t ext4 -o ro,noload /dev/vda /mnt/a", mount_block)
-        self.assertIn("mount -t ext4 -o ro,noload /dev/vdb /mnt/extra1", mount_block)
-        drive = f"file={disk},format=raw,if=virtio,readonly=on,cache=writeback"
-        self.assertEqual(self.calls["qemu_build"][1]["extra_args"], ["-drive", drive, "-drive", drive])
+        # each disk at its own mountpoint, in attach order: whole lines, and each source on its own drive
+        load = "insmod /kmods/virtio_blk.ko 2>/dev/null || true"
+        self.assertEqual(self.calls["initramfs"]["args"][3].split("\n"),
+                         [load, "mkdir -p /mnt/a", "mount -t ext4 -o ro,noload /dev/vda /mnt/a",
+                          load, "mkdir -p /mnt/extra1", "mount -t ext4 -o ro,noload /dev/vdb /mnt/extra1"])
+        self.assertEqual(self.calls["qemu_build"][1]["extra_args"],
+                         ["-drive", f"file={disk},format=raw,if=virtio,readonly=on,cache=writeback",
+                          "-drive", f"file={other},format=raw,if=virtio,readonly=on,cache=writeback"])
         for argv, named in ((("--extra-blk", f"{disk}:/kmods"), "--extra-blk would be mounted at '/kmods'"),
                             (("--extra-blk", f"{disk}:/mnt/a", "--extra-blk", f"{disk}:kmods/stock"),
                              "--extra-blk would be mounted at 'kmods/stock'"),  # every disk is checked, not the first
