@@ -2340,12 +2340,14 @@ class MainEndToEndTests(unittest.TestCase):
                              "--extra-blk would be mounted at 'kmods/stock'"),  # every disk is checked, not the first
                             (("--home-mount", "/"), "--home-mount would be mounted at '/'")):
             err = io.StringIO()
-            with contextlib.redirect_stderr(err):
+            with contextlib.redirect_stderr(err), mock.patch.object(vfio, "lock_all", wraps=vfio.lock_all) as lock:
                 rc, report, drivers, qemu_ran, steps = self._run(extra_argv=argv)
-            self.assertNotEqual(rc, 0, argv)
+            self.assertEqual(rc, 2, argv)  # an argument error
             self.assertIn(named, err.getvalue(), argv)
             self.assertIn("hides the staged drivers in /kmods", err.getvalue(), argv)
             self.assertEqual((report, qemu_ran, steps), (None, False, []), argv)
+            self.assertFalse((self.calls["td"] / "run").exists(), argv)  # not even an empty run directory
+            lock.assert_not_called()
             self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, argv)
 
     def test_extra_disks_get_distinct_default_mountpoints_in_attach_order(self) -> None:
