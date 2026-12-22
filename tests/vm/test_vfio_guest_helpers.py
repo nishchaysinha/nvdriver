@@ -1776,7 +1776,8 @@ class MainEndToEndTests(unittest.TestCase):
                 flag.restore()
         report = json.loads((run_dir / "report.json").read_text()) if (run_dir / "report.json").exists() else None
         drivers = {b: vfio.bound_driver(b, sys_root=sysfs) for b in bdfs}
-        calls.update(ensure=ens.call_args, stream=stream.call_args, lifecycle=lifecycle.call_args, sysfs=sysfs, td=td)
+        calls.update(ensure=ens.call_args, stream=stream.call_args, lifecycle=lifecycle.call_args, sysfs=sysfs, td=td,
+                     stdout=out.getvalue())
         return rc, report, drivers, ran.exists(), steps
 
     def test_prepare_directory_fsync_failure_finalizes_visible_started_report(self) -> None:
@@ -2298,13 +2299,12 @@ class MainEndToEndTests(unittest.TestCase):
                              ("4224", "oops taint bit set (4224)"),  # bit 128 among others
                              ("not a number", "cannot read the host taint before the run directory is created"),
                              ("", "cannot read the host taint")):
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-                    mock.patch.object(vfio, "lock_all", wraps=vfio.lock_all) as lock:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(vfio, "lock_all", wraps=vfio.lock_all) as lock:
                 rc, report, drivers, qemu_ran, steps = self._run(taint=taint)
             self.assertEqual(rc, 2, taint)
             self.assertIn(named, err.getvalue(), taint)
-            self.assertNotIn("taint", out.getvalue(), taint)
+            self.assertEqual(self.calls["stdout"], "", taint)  # _run captures stdout itself: nothing at all goes there
             self.assertEqual((report, qemu_ran, steps), (None, False, []), taint)
             self.assertFalse((self.calls["td"] / "run").exists(), taint)
             self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, taint)
