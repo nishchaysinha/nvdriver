@@ -2298,10 +2298,17 @@ class MainEndToEndTests(unittest.TestCase):
         for taint, named in (("128", "host kernel has oops taint bit set (128) before the run directory is created"),
                              ("4224", "oops taint bit set (4224)"),  # bit 128 among others
                              ("not a number", "cannot read the host taint before the run directory is created"),
-                             ("", "cannot read the host taint")):
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err), mock.patch.object(vfio, "lock_all", wraps=vfio.lock_all) as lock:
-                rc, report, drivers, qemu_ran, steps = self._run(taint=taint)
+                             ("", "cannot read the host taint"),
+                             (None, "cannot read the host taint before the run directory is created: [Errno 5]")):
+            real_read, err = Path.read_text, io.StringIO()
+
+            def read_text(path: Path, *a, **kw):  # taint None: the file itself cannot be read
+                if taint is None and path.name == "taint":
+                    raise OSError(errno.EIO, "Input/output error")
+                return real_read(path, *a, **kw)
+            with contextlib.redirect_stderr(err), mock.patch.object(vfio, "lock_all", wraps=vfio.lock_all) as lock, \
+                    mock.patch.object(Path, "read_text", read_text):
+                rc, report, drivers, qemu_ran, steps = self._run(taint="0" if taint is None else taint)
             self.assertEqual(rc, 2, taint)
             self.assertIn(named, err.getvalue(), taint)
             self.assertEqual(self.calls["stdout"], "", taint)  # _run captures stdout itself: nothing at all goes there
