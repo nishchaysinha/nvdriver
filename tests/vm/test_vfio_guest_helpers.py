@@ -2319,6 +2319,42 @@ class MainEndToEndTests(unittest.TestCase):
         rc, report, *_ = self._run(taint="64")  # a taint without the oops bit does not stop a run
         self.assertEqual((rc, report["passed"]), (0, True))
 
+    def test_a_guest_mount_at_above_or_below_the_staged_drivers_hides_them(self) -> None:
+        # the guest's init runs in "/", so a relative mountpoint is below it; "//kmods" is "/kmods" on Linux
+        for dest in ("/kmods", "/kmods/", "/kmods/stock", "/kmods/new", "/", "//", "kmods", "./kmods/stock", ".", "",
+                     "//kmods", "/mnt/../kmods", "/kmods/..", "/lib/../kmods"):
+            self.assertTrue(vfio.guest_mount_hides_kmods(dest), repr(dest))
+        for dest in ("/mnt/extra0", "/mnt/kmods", "/kmods2", "/kmodsx/stock", "/home/u/kmods", "mnt", "/kmods/../mnt",
+                     "/repo/kmods"):
+            self.assertFalse(vfio.guest_mount_hides_kmods(dest), repr(dest))
+
+    def test_a_guest_mount_over_the_staged_drivers_is_refused_before_anything_is_touched(self) -> None:
+        disk = Path(tempfile.mkdtemp()) / "disk.img"
+        self.addCleanup(shutil.rmtree, disk.parent, True)
+        disk.write_bytes(b"")
+        # the same disk at a harmless mountpoint is accepted, so the refusals below are about the mountpoint alone
+        rc, report, *_ = self._run(extra_argv=("--extra-blk", f"{disk}:/mnt/a"))
+        self.assertEqual((rc, report["passed"]), (0, True))
+        for argv, named in ((("--extra-blk", f"{disk}:/kmods"), "--extra-blk would be mounted at '/kmods'"),
+                            (("--extra-blk", f"{disk}:/mnt/a", "--extra-blk", f"{disk}:kmods/stock"),
+                             "--extra-blk would be mounted at 'kmods/stock'"),  # every disk is checked, not the first
+                            (("--home-mount", "/"), "--home-mount would be mounted at '/'")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc, report, drivers, qemu_ran, steps = self._run(extra_argv=argv)
+            self.assertNotEqual(rc, 0, argv)
+            self.assertIn(named, err.getvalue(), argv)
+            self.assertIn("hides the staged drivers in /kmods", err.getvalue(), argv)
+            self.assertEqual((report, qemu_ran, steps), (None, False, []), argv)
+            self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, argv)
+
+    def test_extra_disks_get_distinct_default_mountpoints_in_attach_order(self) -> None:
+        self.assertEqual(vfio.extra_blk_mounts(["/dev/a", "/dev/b:/data", "/dev/c:", "/dev/d:/x:y"]),
+                         [("/dev/a", "/mnt/extra0"), ("/dev/b", "/data"), ("/dev/c", "/mnt/extra2"), ("/dev/d", "/x:y")])
+        self.assertEqual(vfio.extra_blk_mounts([]), [])
+        for _, mp in vfio.extra_blk_mounts(["/dev/a", "/dev/b"]):  # the defaults themselves are never refused
+            self.assertFalse(vfio.guest_mount_hides_kmods(mp), mp)
+
     def test_a_guest_command_of_blank_lines_and_comments_runs_nothing(self) -> None:
         # "\r", "\v" and "\f" do not end a shell line, so a command after one of them is still inside the comment
         for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more", "# note\rprintf EXEC", "# a\vtrue\n# b\ftrue",

@@ -31,6 +31,7 @@ import json
 import lzma
 import math
 import os
+import posixpath
 import re
 import secrets
 import select
@@ -107,6 +108,25 @@ def guest_cmd_runs_nothing(cmd: str) -> bool:
         else:
             return False
     return True
+
+
+# Where the guest's initramfs holds the modules it loads: the drivers under test and the helpers staged for them.
+GUEST_KMODS_DIR = "/kmods"
+
+
+def extra_blk_mounts(specs: Sequence[str]) -> List[Tuple[str, str]]:
+    """(source, guest mountpoint) of each --extra-blk DEV[:MOUNTPOINT], in attach order. The default mountpoints
+    are distinct: two disks both at /mnt/extra would hide each other."""
+    return [(dev, mp or f"/mnt/extra{i}") for i, (dev, _, mp) in enumerate(s.partition(":") for s in specs)]
+
+
+def guest_mount_hides_kmods(dest: str) -> bool:
+    """Whether a guest mount at `dest` covers `GUEST_KMODS_DIR`: `dest` is that directory, above it or below it.
+    The guest mounts before it loads the driver, so such a mount ends the run at `insmod`, after the GPU was
+    detached on the host. Judged by name (the guest's init runs in `/`), which is what the runner can know before
+    the guest exists; a ".." after one of the guest's symlinks is therefore refused when in doubt."""
+    path = "/" + posixpath.normpath(posixpath.join("/", dest)).lstrip("/")  # normpath keeps a leading "//"
+    return path == "/" or path == GUEST_KMODS_DIR or path.startswith(GUEST_KMODS_DIR + "/")
 
 
 def stage_kmod(src: Path, dst_dir: Path, mod_name: str, dir_fd: Optional[int] = None, trusted_owner: bool = False) -> Path:
@@ -2890,6 +2910,13 @@ def _main(flag: SignalFlag, sys_root: Path = Path("/sys"), taint_file: Path = Pa
         ap.error("--extra-blk must name a source")
     if args.stock_kmods_dir and args.driver != "stock":
         ap.error("--stock-kmods-dir requires --driver stock")
+    guest_mounts = [("--extra-blk", mp) for _, mp in extra_blk_mounts(args.extra_blk)]
+    if args.home_mount:
+        guest_mounts.append(("--home-mount", os.path.abspath(args.home_mount)))
+    for opt, dest in guest_mounts:
+        if guest_mount_hides_kmods(dest):
+            ap.error(f"{opt} would be mounted at {dest!r} in the guest, which hides the staged drivers in "
+                     f"{GUEST_KMODS_DIR}; choose a mountpoint outside it")
     if args.self_check:
         return run_self_check()
     why = root_refusal()
@@ -2964,10 +2991,7 @@ def _main(flag: SignalFlag, sys_root: Path = Path("/sys"), taint_file: Path = Pa
         qhome = shlex.quote(home)
         mount_lines += [f"mkdir -p {qhome}",
                         f"mount -t 9p -o trans=virtio,version=9p2000.L,ro,msize=1048576 hosthome {qhome}"]
-    for spec in args.extra_blk:
-        dev, _, mp = spec.partition(":")
-        # Distinct default mountpoints: two disks both at /mnt/extra would hide each other.
-        mp = mp or f"/mnt/extra{block_index}"
+    for dev, mp in extra_blk_mounts(args.extra_blk):
         qmp = shlex.quote(mp)
         extra_args += ["-drive", f"file={dev},format=raw,if=virtio,readonly=on,cache=writeback"]
         # virtio-blk enumerates in attach order as vda, vdb, ...; the guest needs the driver
