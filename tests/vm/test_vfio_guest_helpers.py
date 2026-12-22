@@ -2292,6 +2292,26 @@ class MainEndToEndTests(unittest.TestCase):
             self.assertEqual((qemu_ran, steps), (False, []), why)
             self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, why)
 
+    def test_an_oops_taint_or_an_unreadable_taint_is_an_argument_error(self) -> None:
+        # as every other refusal before the run directory: stderr, exit status 2, nothing created, locked or switched
+        for taint, named in (("128", "host kernel has oops taint bit set (128) before the run directory is created"),
+                             ("4224", "oops taint bit set (4224)"),  # bit 128 among others
+                             ("not a number", "cannot read the host taint before the run directory is created"),
+                             ("", "cannot read the host taint")):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    mock.patch.object(vfio, "lock_all", wraps=vfio.lock_all) as lock:
+                rc, report, drivers, qemu_ran, steps = self._run(taint=taint)
+            self.assertEqual(rc, 2, taint)
+            self.assertIn(named, err.getvalue(), taint)
+            self.assertNotIn("taint", out.getvalue(), taint)
+            self.assertEqual((report, qemu_ran, steps), (None, False, []), taint)
+            self.assertFalse((self.calls["td"] / "run").exists(), taint)
+            self.assertEqual(drivers, {b: "nouveau" for b in self.BDFS}, taint)
+            lock.assert_not_called()
+        rc, report, *_ = self._run(taint="64")  # a taint without the oops bit does not stop a run
+        self.assertEqual((rc, report["passed"]), (0, True))
+
     def test_a_guest_command_of_blank_lines_and_comments_runs_nothing(self) -> None:
         # "\r", "\v" and "\f" do not end a shell line, so a command after one of them is still inside the comment
         for cmd in ("", " ", "\n\n", "# note", "  # note\n\n\t# more", "# note\rprintf EXEC", "# a\vtrue\n# b\ftrue",
