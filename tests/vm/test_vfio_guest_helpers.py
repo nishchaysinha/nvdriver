@@ -5004,6 +5004,23 @@ class RunDirectoryDesignTests(unittest.TestCase):
             real.write_bytes(b"M")
             self.assertNotEqual(vfio.host_userspace_digests([td + "/libnvidia-*.so*"]), got)
 
+    def test_host_userspace_digests_cover_the_multiarch_directory_and_lib64(self) -> None:
+        """A Fedora host keeps the libraries the guest loads in /usr/lib64, a Debian host in the multiarch directory."""
+        for home, other in (("/usr/lib64", "/usr/lib/x86_64-linux-gnu"), ("/usr/lib/x86_64-linux-gnu", "/usr/lib64")):
+            with self.subTest(home=home), tempfile.TemporaryDirectory() as td:
+                libs = Path(td + home)
+                libs.mkdir(parents=True)
+                (libs / "libnvidia-ml.so.1").write_bytes(b"M")
+                (libs / "libcuda.so.1").write_bytes(b"C")
+                rooted = [td + g for g in vfio.HOST_USERSPACE_GLOBS]  # the default list, under a root of its own
+                got = vfio.host_userspace_digests(rooted)
+                self.assertEqual(got[f"{td}{home}/libnvidia-ml.so.1"], hashlib.sha256(b"M").hexdigest())
+                self.assertEqual(got[f"{td}{home}/libcuda.so.1"], hashlib.sha256(b"C").hexdigest())
+                self.assertEqual({got[f"{td}{other}/libnvidia-*.so*"], got[f"{td}{other}/libcuda*.so*"]}, {"absent"})
+                self.assertEqual(got[td + "/usr/bin/nvidia-smi"], "absent")
+                (libs / "libcuda.so.1").write_bytes(b"D")  # a library swapped between two runs is a different experiment
+                self.assertFalse(vfio.all_known_and_equal(got, vfio.host_userspace_digests(rooted)))
+
     def test_path_stat_records_size_and_mtime(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             f = Path(td) / "f"

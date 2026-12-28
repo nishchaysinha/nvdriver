@@ -1531,8 +1531,11 @@ HOST_FIRMWARE_DIRS = ("usr/lib/firmware/nvidia", "usr/lib/firmware/nvidia-rs")
 def host_firmware_digests() -> Dict[str, Optional[str]]:
     return {"/" + rel: dir_digest(rel, Path("/")) for rel in HOST_FIRMWARE_DIRS}
 
-HOST_USERSPACE_GLOBS = ("/usr/bin/nvidia-smi", "/usr/lib/x86_64-linux-gnu/libnvidia-*.so*",
-                        "/usr/lib/x86_64-linux-gnu/libcuda*.so*")
+# Debian's multiarch directory, then /usr/lib64 (Fedora, RHEL, openSUSE; Arch links it to /usr/lib): the dynamic
+# loader searches both by default, so a guest's nvidia-smi and CUDA load their libraries from whichever the host has.
+HOST_USERSPACE_LIB_DIRS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib64")
+HOST_USERSPACE_GLOBS = ("/usr/bin/nvidia-smi",) + tuple(
+    f"{d}/{pat}" for d in HOST_USERSPACE_LIB_DIRS for pat in ("libnvidia-*.so*", "libcuda*.so*"))
 
 def _scan_glob(g: str) -> List[str]:
     """Matches of `g` (a literal path, or a pattern in the last component only), read to completion. A missing
