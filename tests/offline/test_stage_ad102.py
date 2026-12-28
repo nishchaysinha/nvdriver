@@ -1,6 +1,7 @@
 """Run the installer's AD102 firmware stage against a synthetic package and PCI tree."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -84,9 +85,19 @@ class StageAdaTests(unittest.TestCase):
         self.obj.unlink()
         (self.dest / "bootloader-580.bin").unlink()
         self.pack()
-        result = self.stage(cwd=self.root)
+        # A tar ahead of the real one in PATH that refuses to run as root and records who ran it.
+        real_tar, shim = shutil.which("tar"), self.root / "shim"
+        shim.mkdir()
+        (shim / "tar").write_text(f'#!/bin/sh\n[ "$(id -u)" != 0 ] && [ "$(id -g)" != 0 ] || exit 97\n'
+                                  f'id -u > "$TMPDIR/tar-ran-as"\nexec {real_tar} "$@"\n')
+        (shim / "tar").chmod(0o755)
+        seen = self.root / "seen"
+        seen.mkdir()
+        seen.chmod(0o1777)
+        result = self.stage(cwd=self.root, PATH=f"{shim}:{os.environ['PATH']}", TMPDIR=str(seen))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.dest / "bootloader-580.bin").is_file())
+        self.assertNotEqual((seen / "tar-ran-as").read_text().strip(), "0")
 
     def test_compressed_firmware_requires_kernel_support(self):
         self.obj.unlink()
@@ -136,12 +147,12 @@ class StageAdaTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.dest.exists())
 
-    def pack(self, member="kernel-open/nvidia/nv-kernel.o_binary", content=None):
+    def pack(self, member="kernel-open/nvidia/nv-kernel.o_binary", content=None, arch="x86_64"):
         """An RPM Fusion style akmod source archive under the fixture's share directory."""
         tree = self.root / "packed-tree"
         (tree / member).parent.mkdir(parents=True, exist_ok=True)
         (tree / member).write_bytes(self.good if content is None else content)
-        archive = self.root / "share/nvidia-kmod-580.178.04/nvidia-kmod-580.178.04-x86_64.tar.xz"
+        archive = self.root / f"share/nvidia-kmod-580.178.04/nvidia-kmod-580.178.04-{arch}.tar.xz"
         archive.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o755)  # like /usr/share: a root-run install reads the archive as an unprivileged user
         subprocess.run(["tar", "-cJf", archive, "-C", tree, member], check=True, timeout=SUBPROCESS_TIMEOUT)
@@ -162,6 +173,19 @@ class StageAdaTests(unittest.TestCase):
         result = self.stage()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.staged(), from_directory)  # the same bytes as from the unpacked package
+
+    def test_an_unusable_object_in_one_archive_does_not_hide_a_usable_one_in_the_next(self):
+        self.good = self.obj.read_bytes()
+        self.assertEqual(self.stage().returncode, 0)
+        from_directory = self.staged()
+        for name in from_directory:
+            (self.dest / name).unlink()
+        self.obj.unlink()
+        self.pack(content=_make_elf64({"unrelated": b"test"}), arch="aarch64")  # sorts first, cannot be parsed
+        self.pack()
+        result = self.stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.staged(), from_directory)
 
     def test_a_broken_archive_does_not_disturb_a_host_with_the_unpacked_object(self):
         self.good = _make_elf64({"unrelated": b"test"})  # the archive's object cannot be parsed

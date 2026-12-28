@@ -120,24 +120,27 @@ stage_ad102_firmware() (
     extractor=$stage/extract.py
     chmod 0711 "$stage"
   fi
-  local member=kernel-open/nvidia/nv-kernel.o_binary have=0
+  local member=kernel-open/nvidia/nv-kernel.o_binary have=0 unpacked
   for obj in "${candidates[@]}"; do
     [[ -r "$obj" ]] && have=1
   done
   if (( ! have )); then
+    # Every archive that holds the member becomes a candidate of its own, so an unusable object in one
+    # (another architecture's, a damaged one) does not hide a usable one in the next.
     for obj in "${packed[@]}"; do
       [[ -r "$obj" ]] || continue
+      unpacked=$stage/packed.${#candidates[@]}
       # Only the one member is written, by the same unprivileged reader that parses it on a root-run install.
       if (( EUID == 0 )); then
-        install -d -m 0700 -o "$priv_id" -g "$priv_id" "$stage/packed"
+        install -d -m 0700 -o "$priv_id" -g "$priv_id" "$unpacked"
       else
-        mkdir "$stage/packed"
+        mkdir "$unpacked"
       fi
-      if "${reader[@]}" tar -xJf "$obj" -C "$stage/packed" --no-same-owner "$member" 2>/dev/null; then
-        candidates+=("$stage/packed/$member")
-        break
+      if "${reader[@]}" tar -xJf "$obj" -C "$unpacked" --no-same-owner "$member" 2>/dev/null; then
+        candidates+=("$unpacked/$member")
+      else
+        rm -rf -- "$unpacked"
       fi
-      rm -rf -- "$stage/packed"
     done
   fi
   for obj in "${candidates[@]}"; do
