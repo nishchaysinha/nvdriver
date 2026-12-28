@@ -37,7 +37,7 @@ class StageAdaTests(unittest.TestCase):
         return subprocess.run(
             ["bash", "-eu", "-o", "pipefail", "-c",
              'source tools/stage_ad102_firmware.sh; sudo() { command "$@"; }; '
-             'stage_ad102_firmware "$1/pci" "$1/src" "$1/firmware" "$2"', "stage", self.root, args],
+             'stage_ad102_firmware "$1/pci" "$1/src" "$1/firmware" "$2" "$1/share"', "stage", self.root, args],
             env={**os.environ, "GSP_RM_OBJECT": "", "NV_RS_KERNEL_CONFIG": str(self.config), **extra},
             cwd=cwd, text=True, capture_output=True, check=False, timeout=SUBPROCESS_TIMEOUT,
         )
@@ -76,6 +76,14 @@ class StageAdaTests(unittest.TestCase):
         (tools / "extract_gsp_boot_ucode.py").write_text(source.replace(
             entry, 'assert os.geteuid() != 0 and os.getegid() != 0\n' + entry
         ))
+        result = self.stage(cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.dest / "bootloader-580.bin").is_file())
+        # The same holds when the object comes out of an akmod archive: tar and the parser both run unprivileged.
+        self.good = self.obj.read_bytes()
+        self.obj.unlink()
+        (self.dest / "bootloader-580.bin").unlink()
+        self.pack()
         result = self.stage(cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.dest / "bootloader-580.bin").is_file())
@@ -127,6 +135,53 @@ class StageAdaTests(unittest.TestCase):
         result = self.stage(KREL="test-release")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.dest.exists())
+
+    def pack(self, member="kernel-open/nvidia/nv-kernel.o_binary", content=None):
+        """An RPM Fusion style akmod source archive under the fixture's share directory."""
+        tree = self.root / "packed-tree"
+        (tree / member).parent.mkdir(parents=True, exist_ok=True)
+        (tree / member).write_bytes(self.good if content is None else content)
+        archive = self.root / "share/nvidia-kmod-580.178.04/nvidia-kmod-580.178.04-x86_64.tar.xz"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o755)  # like /usr/share: a root-run install reads the archive as an unprivileged user
+        subprocess.run(["tar", "-cJf", archive, "-C", tree, member], check=True, timeout=SUBPROCESS_TIMEOUT)
+        return archive
+
+    def staged(self):
+        return {p.name: p.read_bytes() for p in self.dest.iterdir()} if self.dest.exists() else {}
+
+    def test_object_packed_in_an_akmod_archive_is_used_when_no_directory_has_it(self):
+        self.good = self.obj.read_bytes()
+        self.assertEqual(self.stage().returncode, 0)
+        from_directory = self.staged()
+        self.assertEqual(set(from_directory), {part + "-580.bin" for part in self.parts})
+        for name in from_directory:
+            (self.dest / name).unlink()
+        self.obj.unlink()
+        self.pack()
+        result = self.stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.staged(), from_directory)  # the same bytes as from the unpacked package
+
+    def test_a_broken_archive_does_not_disturb_a_host_with_the_unpacked_object(self):
+        self.good = _make_elf64({"unrelated": b"test"})  # the archive's object cannot be parsed
+        self.pack()
+        result = self.stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.staged()), {part + "-580.bin" for part in self.parts})
+
+    def test_an_archive_without_a_usable_object_is_reported_like_a_missing_one(self):
+        self.obj.unlink()
+        good = self.good = _make_elf64(_make_full_chip_entries(["ad102"]))
+        for make in (lambda: self.pack(member="kernel/nvidia/nv-kernel.o_binary"),  # a good object, but not the open one
+                     lambda: self.pack(content=_make_elf64({"unrelated": b"test"})),  # the member, but stripped
+                     lambda: self.pack().write_bytes(b"not xz")):  # not an archive at all
+            make()
+            self.good = good
+            result = self.stage()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("kernel-open/nvidia/nv-kernel.o_binary", result.stderr)
+            self.assertFalse(self.dest.exists())
 
     def test_missing_and_stripped_object(self):
         self.obj.write_bytes(_make_elf64({"unrelated": b"test"}))
