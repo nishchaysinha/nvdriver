@@ -136,7 +136,9 @@ stage_ad102_firmware() (
       else
         mkdir "$unpacked"
       fi
-      if "${reader[@]}" tar -xJf "$obj" -C "$unpacked" --no-same-owner "$member" 2>/dev/null; then
+      # The member must come out as a regular file: a link would make the name mean a file the archive chose.
+      if "${reader[@]}" tar -xJf "$obj" -C "$unpacked" --no-same-owner "$member" 2>/dev/null &&
+         [[ -f "$unpacked/$member" && ! -L "$unpacked/$member" ]]; then
         candidates+=("$unpacked/$member")
       else
         rm -rf -- "$unpacked"
@@ -146,7 +148,8 @@ stage_ad102_firmware() (
   for obj in "${candidates[@]}"; do
     [[ -r "$obj" ]] || continue
     input=$obj
-    if (( EUID == 0 )); then
+    # An unpacked member already belongs to the reader; root opens no name that came out of an archive.
+    if (( EUID == 0 )) && [[ "$obj" != "$stage"/packed.* ]]; then
       input=$stage/nv-kernel.o_binary
       install -m 0400 -o "$priv_id" -g "$priv_id" "$obj" "$input"
     fi

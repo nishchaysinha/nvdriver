@@ -187,6 +187,22 @@ class StageAdaTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.staged(), from_directory)
 
+    def test_an_archive_member_that_is_a_link_is_not_followed(self):
+        elsewhere = self.root / "elsewhere.o"
+        self.obj.rename(elsewhere)  # a good object, but not one the archive may name
+        member = "kernel-open/nvidia/nv-kernel.o_binary"
+        tree = self.root / "link-tree"
+        (tree / member).parent.mkdir(parents=True)
+        (tree / member).symlink_to(elsewhere)
+        archive = self.root / "share/nvidia-kmod-580.178.04/nvidia-kmod-580.178.04-x86_64.tar.xz"
+        archive.parent.mkdir(parents=True)
+        os.chmod(self.root, 0o755)
+        subprocess.run(["tar", "-cJf", archive, "-C", tree, member], check=True, timeout=SUBPROCESS_TIMEOUT)
+        result = self.stage()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing Ada firmware", result.stderr)
+        self.assertFalse(self.dest.exists())
+
     def test_a_broken_archive_does_not_disturb_a_host_with_the_unpacked_object(self):
         self.good = _make_elf64({"unrelated": b"test"})  # the archive's object cannot be parsed
         self.pack()
